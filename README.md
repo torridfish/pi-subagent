@@ -1,25 +1,25 @@
-# pi-subagents-herdr
+# pi-subagent
 ![Four children in the master/stack layout — two on Claude Code, two on the parent's model](docs/layout.png)
 
-A fork of [amosblomqvist/pi-subagents](https://github.com/amosblomqvist/pi-subagents) with real [Herdr](https://herdr.dev) child panes and a master/stack layout: each child is a real interactive Pi TUI beside the caller (first child splits right, the rest stack down, completion closes and rebalances). Panes are labelled by handle (`scout-2`), not agent type. The caller never shrinks into the stack, and nothing is ever focused, re-tabbed, or rearranged beyond that.
+A fork of [amosblomqvist/pi-subagents](https://github.com/amosblomqvist/pi-subagents) with real [Herdr](https://herdr.dev) and **tmux** child panes in a master/stack layout: each child is a real interactive Pi TUI beside the caller (first child splits right, the rest stack down, completion closes and rebalances). Panes are labelled by handle (`scout-2`) — on the pane title/border and in the child's status bar — not by agent type. The caller never shrinks into the stack, and nothing is ever focused, re-tabbed, or rearranged beyond that.
 
 - **Asynchronous dispatch** — `subagent` returns a handle (`scout-1`) immediately; the parent stays interactive. Reports arrive as their own `subagent_result` messages, in finish order.
 - **Children can ask** — a child stuck on a caller-owned decision calls `caller_ping` instead of guessing. Its run goes *waiting* (session parked, context held); `subagent_message(handle, answer)` resumes exactly where it stopped.
 - **Live progress** — a pinned widget lists in-flight runs with their current tool call and elapsed time; a landed report renders in pi's tool-call block with log, usage and context gauge, `Ctrl+O` for the rest. A subagent's words are never mistaken for the main agent's.
 - **One runner, one child process per agent** — see [Runners](#runners). Parent cancellation or shutdown cleans up owned children; a stale heartbeat terminates an orphaned child.
 - **Flat topology** — no bundled agent carries `subagent`; the nesting machinery stays dormant unless an agent's frontmatter grants the tool.
-- Outside Herdr, `auto` falls back to upstream-style headless JSON subprocesses; a Herdr failure is reported, never silently rerun.
+- **Auto-detected pane backend** — `auto` opens panes inside Herdr (`HERDR_ENV=1`) or tmux (`TMUX` + `TMUX_PANE`), and falls back to upstream-style headless JSON subprocesses anywhere else; a pane failure is reported, never silently rerun.
 
 ## Install
 
-Requires current Pi (`@earendil-works`, tested with **0.85.1**), Node **22+**, and Herdr with `layout.export` / `layout.set_split_ratio` (API protocol **22**).
+Requires current Pi (`@earendil-works`, tested with **0.85.1**), Node **22+**, and either [Herdr](https://herdr.dev) (with `layout.export` / `layout.set_split_ratio`, API protocol **22**) or **tmux** for pane mode.
 
 ```bash
-pi install git:github.com/torridfish/pi-subagents-herdr
+pi install git:github.com/torridfish/pi-subagent
 # Private repository: Git must already be authenticated.
 ```
 
-Or install a development checkout without copying it: `pi install /absolute/path/to/pi-subagents-herdr`. Run `/reload` or restart Pi. Do not install another extension registering `subagent` alongside this one.
+Or install a development checkout without copying it: `pi install /absolute/path/to/pi-subagent`. Run `/reload` or restart Pi. Do not install another extension registering `subagent` alongside this one.
 
 Researcher/worker require **pi-web-access** (`web_search`, `fetch_content`):
 
@@ -65,13 +65,13 @@ It is one run throughout — one process, one handle, one accumulating usage tot
 | **running** | The message is steered into the turn in flight |
 | **finished** | The session restarts from its file with the message as the next thing it hears — same context, same handle |
 
-Run directories live as long as the owning Pi session, so a finished child stays addressable; picking it up again is cheaper than rediscovering everything. Internally, process-backend children are driven over `pi --mode rpc` (`prompt` when parked, `steer` mid-turn — pi rejects the wrong one); pane children have the message typed into their pane, the same door a human would use. Nothing blocks on the parent — a parked child is idle, and idle is cheap.
+Run directories live as long as the owning Pi session, so a finished child stays addressable; picking it up again is cheaper than rediscovering everything. Internally, process-backend children are driven over `pi --mode rpc` (`prompt` when parked, `steer` mid-turn — pi rejects the wrong one); pane children have the message typed into their Herdr or tmux pane, the same door a human would use. Nothing blocks on the parent — a parked child is idle, and idle is cheap.
 
 Whether children actually *reach for* the tool is measured, not assumed: `test/eval-ping.ts` (an A/B harness, n=6 per arm) took the ask rate from **1/6 to 5/6** by leading the prompt surface with "prefer asking over guessing" instead of the restrictions. A child that does not ask simply guesses — the floor is the old behaviour, not a worse one.
 
 ## Handles across a restart
 
-A settled run is recorded in `~/.pi/subagents-herdr/<project>.json` (`PI_SUBAGENT_STATE_DIR` overrides), and the next session in that directory adopts the handles it finds. An adopted handle is a conversation to resume, never a process to rejoin — after the parent goes there is never a running child: process children exit on stdin EOF, pane children are put down by their watcher after a 20-second stale heartbeat. Retention is a privacy decision (a run directory holds the child's transcript): anything past `retainRunsHours` is deleted at startup before restore. A pane child cannot be adopted — its interactive invocation has no stdin to prompt on — and is refused with a message saying so.
+A settled run is recorded in `~/.pi/subagent/<project>.json` (`PI_SUBAGENT_STATE_DIR` overrides), and the next session in that directory adopts the handles it finds. An adopted handle is a conversation to resume, never a process to rejoin — after the parent goes there is never a running child: process children exit on stdin EOF, pane children are put down by their watcher after a 20-second stale heartbeat. Retention is a privacy decision (a run directory holds the child's transcript): anything past `retainRunsHours` is deleted at startup before restore. A pane child cannot be adopted — its interactive invocation has no stdin to prompt on — and is refused with a message saying so.
 
 ## Stopped, or failed
 
@@ -116,16 +116,16 @@ Copy `config.json.example` to `config.json` beside `index.ts` (gitignored):
 }
 ```
 
-- `backend`: `auto`, `herdr`, or `process`.
+- `backend`: `auto` (Herdr when `HERDR_ENV=1`, else tmux when `TMUX`/`TMUX_PANE` are set, else `process`), `herdr`, `tmux`, or `process`.
 - `masterRatio`: master share, 0.2–0.8; applied only when opening the first child. `minPaneRows`: minimum rows per child (default 8) — a full stack fails with a capacity message rather than an unreadable pane.
 - `maxConcurrency`: runs per parent process, default 4.
 - `models` / `runners`: agent name → model / runner; `default` is the fallback. `runners` accepts only `pi`; `claude` is refused with the migration message.
 - `toolExtensions`: tool name → absolute extension path, overriding discovery.
-- A second, user-level layer lives at `~/.pi/agent/subagents-herdr.json` (`PI_CODING_AGENT_DIR` honors pi's own override): a shallow merge over this file, top-level key by top-level key. Put the settings that are yours in every project there (which model each agent runs on, for instance) and keep this file for what belongs beside the code; the user-level value wins when both define a key.
+- A second, user-level layer lives at `~/.pi/agent/subagent.json` (`PI_CODING_AGENT_DIR` honors pi's own override): a shallow merge over this file, top-level key by top-level key. Put the settings that are yours in every project there (which model each agent runs on, for instance) and keep this file for what belongs beside the code; the user-level value wins when both define a key.
 - `retainRunsHours`: how long a finished run stays addressable after its session ends (default `168`; `0` reclaims everything at shutdown).
 - `inherit.extensions` / `inherit.skills`: load your packages / skills in children (default `true` / `false`). Skills cost context in every child and their tools are allowlist-filtered anyway.
 
-Session-only backend selection: `/subagents-herdr status | herdr | process | auto` — it selects the transport and does not launch a Herdr server; start Pi inside Herdr for pane mode.
+Session-only backend selection: `/subagent status | herdr | tmux | process | auto` — it selects the transport and does not launch a Herdr or tmux session; start Pi inside Herdr or tmux for pane mode.
 
 Custom agents can register through upstream's `globalThis.__pi_subagents` bridge; see [upstream documentation](docs/UPSTREAM-README.md#registering-agents-from-other-extensions).
 
@@ -142,7 +142,7 @@ PI_TEST_MODEL=provider/model-id EVAL_N=6 npx tsx test/eval-ping.ts  # ask-rate A
 npx tsx test/live-layout.ts                                    # four panes, focus, rebalancing
 ```
 
-Unit tests cover ownership boundaries, cross-process serialization, capacity, argument conversion, shell quoting, runner selection, and the pause loop end to end against a stand-in child. Herdr configuration and server versions are never modified. Temporary run files are private (0700/0600); abrupt parent death can leave temp files behind, but the heartbeat stops the child.
+Unit tests cover ownership boundaries, cross-process serialization, capacity, argument conversion, shell quoting, runner selection, the pause loop end to end against a stand-in child, and the tmux layout and pane transport against an isolated tmux server. User Herdr and tmux configurations are never modified. Temporary run files are private (0700/0600); abrupt parent death can leave temp files behind, but the heartbeat stops the child.
 
 ## Provenance
 

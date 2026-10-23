@@ -7,8 +7,8 @@
 import { spawn } from "node:child_process";
 import * as crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { MasterLayout } from "./herdr/layout.ts";
-import { runInPane, sendToPane } from "./herdr/transport.ts";
+import { MasterLayout, request, tmuxRequest } from "./pane/layout.ts";
+import { runInPane, sendToPane } from "./pane/transport.ts";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -251,7 +251,7 @@ interface RunIndexEntry {
 /** Overridable so a test never writes into the user's own state directory —
  *  and so someone can point it at a disk they have chosen deliberately, given
  *  what a kept run directory contains. */
-const RUN_INDEX_DIR = process.env.PI_SUBAGENT_STATE_DIR || path.join(os.homedir(), ".pi", "subagents-herdr");
+const RUN_INDEX_DIR = process.env.PI_SUBAGENT_STATE_DIR || path.join(os.homedir(), ".pi", "subagent");
 
 /** One index per project, keyed by the directory the session runs in: handles
  *  are only meaningful next to the code they were dispatched against. */
@@ -320,7 +320,7 @@ interface RunHooks {
 
 interface ExtensionConfig {
 	maxConcurrency?: number;
-	backend?: "auto" | "herdr" | "process";
+	backend?: "auto" | "herdr" | "tmux" | "process";
 	masterRatio?: number;
 	minPaneRows?: number;
 	models?: Record<string, string>;
@@ -378,7 +378,7 @@ const EXT_DIR = path.dirname(fileURLToPath(import.meta.url));
  * and the `caller_ping` tool. Both are keyed on `PI_SUBAGENT_RUN_DIR`, so the
  * file is inert anywhere else.
  */
-const CHILD_EXTENSION = path.join(EXT_DIR, "herdr", "child.ts");
+const CHILD_EXTENSION = path.join(EXT_DIR, "pane", "child.ts");
 const AGENTS_DIR = path.join(EXT_DIR, "agents");
 const TOOLS_DIR = path.join(EXT_DIR, "tools");
 const CONFIG_PATH = path.join(EXT_DIR, "config.json");
@@ -390,7 +390,7 @@ const CONFIG_PATH = path.join(EXT_DIR, "config.json");
  *  user setting there; PI_CODING_AGENT_DIR is honored, as pi itself does. */
 const USER_CONFIG_PATH = path.join(
 	process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(), ".pi", "agent"),
-	"subagents-herdr.json",
+	"subagent.json",
 );
 const DEFAULT_MAX_CONCURRENCY = 4;
 
@@ -996,7 +996,7 @@ async function runSubagent(
 			// PI_SUBAGENT_* is how a pi child is told which transport and tool
 			// extensions it inherited.
 			const env = { ...childEnv, PI_SUBAGENT_LAYOUT_DIR: layout.directory,
-				PI_SUBAGENT_MASTER: layout.master, PI_SUBAGENT_BACKEND: "herdr",
+				PI_SUBAGENT_MASTER: layout.master, PI_SUBAGENT_BACKEND: layout.master.startsWith("%") ? "tmux" : "herdr",
 				PI_SUBAGENT_TOOL_EXTENSIONS: JSON.stringify(CUSTOM_TOOL_EXTENSIONS) };
 			// A pane child has no stdin its parent can write to, so it is typed to —
 			// the same door the user sitting at that pane would use. Same contract as
@@ -1531,8 +1531,8 @@ export default function (pi: ExtensionAPI) {
 	}
 	const inherit = resolveInherit(config);
 	const semaphore = new Semaphore(concurrency);
-	let backend = (process.env.PI_SUBAGENT_BACKEND ?? config.backend ?? "auto") as "auto" | "herdr" | "process";
-	if (!["auto", "herdr", "process"].includes(backend)) throw new Error("Invalid subagent backend");
+	let backend = (process.env.PI_SUBAGENT_BACKEND ?? config.backend ?? "auto") as "auto" | "herdr" | "tmux" | "process";
+	if (!["auto", "herdr", "tmux", "process"].includes(backend)) throw new Error("Invalid subagent backend");
 	let layout: MasterLayout | undefined;
 	let ownedLayoutDir: string | undefined;
 	const shutdown = new AbortController();
@@ -1772,12 +1772,12 @@ export default function (pi: ExtensionAPI) {
 		}
 		if (ownedLayoutDir) fs.rmSync(ownedLayoutDir, { recursive: true, force: true });
 	});
-	pi.registerCommand("subagents-herdr", {
-		description: "Subagent backend: auto, herdr, process, or status",
+	pi.registerCommand("subagent", {
+		description: "Subagent backend: auto, herdr, tmux, process, or status",
 		handler: async (args, ctx) => {
 			const value = args.trim();
-			if (["auto", "herdr", "process"].includes(value)) backend = value as typeof backend;
-			else if (value && value !== "status") { ctx.ui.notify("Usage: /subagents-herdr [auto|herdr|process|status]", "warning"); return; }
+			if (["auto", "herdr", "tmux", "process"].includes(value)) { backend = value as typeof backend; layout = undefined; }
+			else if (value && value !== "status") { ctx.ui.notify("Usage: /subagent [auto|herdr|tmux|process|status]", "warning"); return; }
 			const inherited = [inherit.extensions && "extensions", inherit.skills && "skills"].filter(Boolean).join("+") || "nothing";
 			const defaultRunner = config.runners?.default ?? "pi";
 			ctx.ui.notify(`Subagents: ${backend}; ${defaultRunner} runner; master-left ${Math.round((config.masterRatio ?? 0.6) * 100)}%; stack-right; ${concurrency} concurrent; children inherit ${inherited}`, "info");
@@ -1859,16 +1859,28 @@ export default function (pi: ExtensionAPI) {
 			for (const tool of Object.keys(config.toolExtensions ?? {})) DISCOVERED_TOOL_EXTENSIONS.delete(tool);
 			Object.assign(CUSTOM_TOOL_EXTENSIONS, config.toolExtensions);
 			// A pi child reports back from a pane by writing the journal itself,
-			// through `herdr/child.ts`. Anything else has no way home from one.
+			// through `pane/child.ts`. Anything else has no way home from one.
 			const paneCapable = agent.runner === "pi";
-			if (!paneCapable && backend === "herdr") {
-				throw new Error(`Agent ${agent.name} runs under the ${agent.runner} runner, which supports the process backend only. Select /subagents-herdr process or auto.`);
+			if (!paneCapable && (backend === "herdr" || backend === "tmux")) {
+				throw new Error(`Agent ${agent.name} runs under the ${agent.runner} runner, which supports the process backend only. Select /subagent process or auto.`);
 			}
-			const useHerdr = paneCapable && (backend === "herdr" || (backend === "auto" && process.env.HERDR_ENV === "1"));
-			if (useHerdr && !layout) {
-				if (process.env.HERDR_ENV !== "1" || !process.env.HERDR_PANE_ID) throw new Error("Run Pi inside Herdr or select /subagents-herdr process");
+			const paneBackend: "herdr" | "tmux" | undefined = !paneCapable ? undefined
+				: backend === "herdr" ? "herdr"
+				: backend === "tmux" ? "tmux"
+				: backend === "auto"
+					? (process.env.HERDR_ENV === "1" ? "herdr" : process.env.TMUX && process.env.TMUX_PANE ? "tmux" : undefined)
+					: undefined;
+			const usePane = Boolean(paneBackend);
+			if (paneBackend && !layout) {
+				if (paneBackend === "herdr" && (process.env.HERDR_ENV !== "1" || !process.env.HERDR_PANE_ID)) {
+					throw new Error("Run Pi inside Herdr or select /subagent process");
+				}
+				if (paneBackend === "tmux" && (!process.env.TMUX || !process.env.TMUX_PANE)) {
+					throw new Error("Run Pi inside tmux or select /subagent process");
+				}
 				const directory = process.env.PI_SUBAGENT_LAYOUT_DIR ?? (ownedLayoutDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-master-")));
-				layout = new MasterLayout(directory, process.env.PI_SUBAGENT_MASTER ?? process.env.HERDR_PANE_ID, config.masterRatio ?? 0.6, config.minPaneRows ?? 8);
+				const master = process.env.PI_SUBAGENT_MASTER ?? (paneBackend === "tmux" ? process.env.TMUX_PANE! : process.env.HERDR_PANE_ID!);
+				layout = new MasterLayout(directory, master, config.masterRatio ?? 0.6, config.minPaneRows ?? 8, paneBackend === "tmux" ? tmuxRequest : request);
 			}
 			const effectiveSignal = signal ? AbortSignal.any([signal, shutdown.signal]) : shutdown.signal;
 			// A cancelled turn must not leave a child running in the background, and
@@ -1882,7 +1894,7 @@ export default function (pi: ExtensionAPI) {
 
 			// Built before the ack so an agent this machine cannot actually launch
 			// fails *this* call, with a message the model can act on immediately.
-			const prepared = await prepareSubagent(agent, params.task, runCwd, inherit, useHerdr);
+			const prepared = await prepareSubagent(agent, params.task, runCwd, inherit, usePane);
 
 			const id = `${agent.name}-${++runSeq}`;
 			const result: AgentResult = {
@@ -1899,9 +1911,9 @@ export default function (pi: ExtensionAPI) {
 			};
 			// Written before the child starts, so the run directory describes the run
 			// even if nothing in this process survives to describe it.
-			writeLoadout(prepared, agent, runCwd, useHerdr);
+			writeLoadout(prepared, agent, runCwd, usePane);
 			const record: RunRecord = { id, agent: agent.name, startedAt: Date.now(), result, prepared,
-				definition: agent, cwd: runCwd, layout: useHerdr ? layout : undefined };
+				definition: agent, cwd: runCwd, layout: usePane ? layout : undefined };
 			runs.set(id, record);
 			updateWidget();
 

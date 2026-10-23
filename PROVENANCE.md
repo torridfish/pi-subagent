@@ -40,6 +40,6 @@ Amos Blomqvist is also the author of this repository's own base (`amosblomqvist/
 
 ## New implementation
 
-`herdr/` implements a new local socket client, owned master/stack layout management, interactive child event bridge, and runner transport. The layout is inspired by Hyprland's master/stack behavior; no Hyprland source code is included and Hyprland is not a dependency.
+`pane/` implements a new local socket and tmux client, owned master/stack layout management, interactive child event bridge, and runner transport. The layout is inspired by Hyprland's master/stack behavior; no Hyprland source code is included and Hyprland is not a dependency.
 
 This repository is private and `package.json` sets `private: true` to prevent accidental npm publication. Neither measure substitutes for obtaining redistribution permission.

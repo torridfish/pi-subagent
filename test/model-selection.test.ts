@@ -14,12 +14,12 @@ process.env.PI_SUBAGENT_BACKEND = "process";
 process.env.PI_SUBAGENT_STATE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "subagent-state-"));
 
 // Pinned before the extension is imported: the developer's real user-level
-// config (~/.pi/agent/subagents-herdr.json) would otherwise answer the fallback
+// config (~/.pi/agent/subagent.json) would otherwise answer the fallback
 // test, making the suite's result depend on their setup. The layer is pointed
 // at an empty temp dir, so the chain bottoms out where each test says it does.
 const userConfigDir = fs.mkdtempSync(path.join(os.tmpdir(), "user-config-"));
 const { default: extension, registerAgent, setUserConfigPathForTest } = await import("../index.ts");
-setUserConfigPathForTest(path.join(userConfigDir, "subagents-herdr.json"));
+setUserConfigPathForTest(path.join(userConfigDir, "subagent.json"));
 
 const tools = new Map<string, any>(), handlers = new Map<string, any>();
 extension({ registerTool: (t: any) => tools.set(t.name, t), registerCommand() {},

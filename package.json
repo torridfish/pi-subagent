@@ -1,8 +1,8 @@
 {
-  "name": "pi-subagents-herdr",
-  "version": "0.1.0",
+  "name": "pi-subagent",
+  "version": "0.2.0",
   "private": true,
-  "description": "Minimal pi subagents with Herdr master-stack panes",
+  "description": "Minimal pi subagents with Herdr and tmux master-stack panes",
   "type": "module",
   "keywords": ["pi-package"],
   "pi": { "extensions": ["./index.ts"] },

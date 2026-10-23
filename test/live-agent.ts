@@ -7,11 +7,14 @@
 // back, and the pane layout restored afterwards.
 import assert from "node:assert/strict";
 import extension from "../index.ts";
-import { request } from "../herdr/layout.ts";
+import { request, tmuxRequest } from "../pane/layout.ts";
 
 const model = process.env.PI_TEST_MODEL;
 if (!model?.includes("/")) throw new Error("Set PI_TEST_MODEL=provider/model (uses real credentials)");
-if (process.env.HERDR_ENV !== "1") throw new Error("Run inside Herdr");
+const useTmux = process.env.HERDR_ENV !== "1" && Boolean(process.env.TMUX && process.env.TMUX_PANE);
+if (process.env.HERDR_ENV !== "1" && !useTmux) throw new Error("Run inside Herdr or tmux");
+const masterPane = useTmux ? process.env.TMUX_PANE! : process.env.HERDR_PANE_ID!;
+const api = useTmux ? tmuxRequest : request;
 const [provider, ...ids] = model.split("/");
 
 const tools = new Map<string, any>();
@@ -54,7 +57,7 @@ function landing(ack: any, ms: number): Promise<void> {
   });
 }
 
-const before = await request("pane.layout", { pane_id: process.env.HERDR_PANE_ID });
+const before = await api("pane.layout", { pane_id: masterPane });
 try {
   const a = await dispatch("Reply exactly HERDR_SMOKE_A. Do not use any tools.");
   const b = await dispatch("Reply exactly HERDR_SMOKE_B. Do not use any tools.");
@@ -84,7 +87,7 @@ try {
   // Nothing in flight, so the roster clears itself.
   assert.equal(widget, undefined, "the roster outlived the last run");
 
-  const after = await request("pane.layout", { pane_id: process.env.HERDR_PANE_ID });
+  const after = await api("pane.layout", { pane_id: masterPane });
   assert.deepEqual(after.layout.panes.map((p: any) => p.pane_id), before.layout.panes.map((p: any) => p.pane_id));
   console.log("PASS: two real Pi children dispatched async, both steered back, panes cleaned up");
 } finally {

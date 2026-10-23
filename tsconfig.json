@@ -4,5 +4,5 @@
     "allowImportingTsExtensions": true, "noEmit": true, "strict": true,
     "skipLibCheck": true, "types": ["node"]
   },
-  "include": ["index.ts", "herdr/**/*.ts", "tools/**/*.ts", "test/**/*.ts"]
+  "include": ["index.ts", "pane/**/*.ts", "tools/**/*.ts", "test/**/*.ts"]
 }

@@ -13,11 +13,11 @@ process.env.PI_SUBAGENT_BACKEND = "process";
 process.env.PI_SUBAGENT_STATE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "subagent-state-"));
 
 // Pinned before any extension instance loads: the developer running this suite
-// has a real user-level config (~/.pi/agent/subagents-herdr.json) whose content
+// has a real user-level config (~/.pi/agent/subagent.json) whose content
 // would otherwise be the answer, making the suite's result depend on their
 // setup. The layer is pointed at a temp dir owned by this file.
 const userConfigDir = fs.mkdtempSync(path.join(os.tmpdir(), "user-config-"));
-const userConfigPath = path.join(userConfigDir, "subagents-herdr.json");
+const userConfigPath = path.join(userConfigDir, "subagent.json");
 const { default: extension, registerAgent, setUserConfigPathForTest } = await import("../index.ts");
 setUserConfigPathForTest(userConfigPath);
 

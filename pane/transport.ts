@@ -5,7 +5,7 @@ import { promisify } from "node:util";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
-import { MasterLayout, request } from "./layout.ts";
+import { MasterLayout, request, tmuxRequest } from "./layout.ts";
 
 /** How a pane run ended. `stop` is set only when something put the child down
  *  rather than letting it finish: `cancelled` is this parent asking, `parent`
@@ -62,6 +62,18 @@ export function herdrBin(): string {
 export async function sendToPane(paneId: string, message: string): Promise<void> {
   const text = message.replace(/\s*\n+\s*/g, " ").trim();
   if (!text) return;
+  if (paneId.startsWith("%")) {
+    // Standalone `;` and `\;` are command separators in tmux's argv parser even
+    // after `--`; send those as hex bytes so they reach the pane verbatim.
+    if (text === ";" || text === "\\;") {
+      const hex = [...Buffer.from(text, "utf8")].map(b => b.toString(16).padStart(2, "0"));
+      await promisify(execFile)("tmux", ["send-keys", "-t", paneId, "-H", ...hex], { timeout: 10000 });
+    } else {
+      await promisify(execFile)("tmux", ["send-keys", "-t", paneId, "-l", "--", text], { timeout: 10000 });
+    }
+    await promisify(execFile)("tmux", ["send-keys", "-t", paneId, "Enter"], { timeout: 10000 });
+    return;
+  }
   await promisify(execFile)(herdrBin(), ["pane", "run", paneId, text], { timeout: 10000 });
 }
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -87,7 +99,7 @@ export async function runInPane(layout: MasterLayout, spec: PaneLaunch): Promise
   const entry = spec.args[0]?.match(/\.(?:mjs|cjs|js)$/) ? spec.args.slice(0, 1) : [];
   const args = [...entry, ...interactiveArgs(spec.args.slice(entry.length))];
   await fs.writeFile(path.join(spec.directory, "launch.json"), JSON.stringify({
-    command: spec.command, args, cwd: spec.cwd, env: spec.env,
+    command: spec.command, args, cwd: spec.cwd, env: { ...spec.env, PI_SUBAGENT_HANDLE: spec.name },
     bridge: spec.bridge, openingPrompt: spec.openingPrompt,
   }), { mode: 0o600 });
   await fs.writeFile(path.join(spec.directory, "heartbeat"), "", { mode: 0o600 });
@@ -127,18 +139,28 @@ export async function runInPane(layout: MasterLayout, spec: PaneLaunch): Promise
   };
   let bytes: Buffer = Buffer.alloc(0);
   try {
-    // Wait for the actual shell foreground process, rather than sending into shell startup.
-    while (true) {
-      spec.signal?.throwIfAborted();
-      const { process_info: info } = await request("pane.process_info", { pane_id: pane });
-      if (info.foreground_processes?.some((p: any) => p.pid === info.shell_pid)) break;
-      if (Date.now() - start > 15000) throw new Error("Child shell did not become ready");
-      await delay(100);
-    }
-    await delay(300);
-    spec.signal?.throwIfAborted();
+    const isTmux = pane.startsWith("%");
     const command = [process.execPath, path.join(here, "runner.mjs"), spec.directory].map(shellQuote).join(" ");
-    await promisify(execFile)(herdrBin(), ["pane", "run", pane, command], { timeout: 10000 });
+    if (isTmux) {
+      spec.signal?.throwIfAborted();
+      // Replace the initial shell directly so slow shell rc files or non-POSIX
+      // user shells never delay or corrupt the launch; the trailing sleep keeps
+      // the pane alive for the few milliseconds until `layout.release` closes
+      // and rebalances the stack under the lock.
+      await promisify(execFile)("tmux", ["respawn-pane", "-k", "-t", pane, "-c", spec.cwd, `${command}; sleep 2`], { timeout: 10000 });
+    } else {
+      // Wait for the actual shell foreground process, rather than sending into shell startup.
+      while (true) {
+        spec.signal?.throwIfAborted();
+        const { process_info: info } = await request("pane.process_info", { pane_id: pane });
+        if (info.foreground_processes?.some((p: any) => p.pid === info.shell_pid)) break;
+        if (Date.now() - start > 15000) throw new Error("Child shell did not become ready");
+        await delay(100);
+      }
+      await delay(300);
+      spec.signal?.throwIfAborted();
+      await promisify(execFile)(herdrBin(), ["pane", "run", pane, command], { timeout: 10000 });
+    }
     let lastInspection = 0;
     while (true) {
       await readEvents();
@@ -152,7 +174,12 @@ export async function runInPane(layout: MasterLayout, spec: PaneLaunch): Promise
       if (spec.signal?.aborted) cancel();
       if (cancelledAt && Date.now() - cancelledAt > 8000) throw new Error("Subagent cancelled");
       if (Date.now() - lastInspection > 2000) {
-        await request("pane.get", { pane_id: pane });
+        try {
+          await (isTmux ? tmuxRequest : request)("pane.get", { pane_id: pane });
+        } catch (error) {
+          if (existsSync(path.join(spec.directory, "exit.json"))) continue;
+          throw error;
+        }
         lastInspection = Date.now();
       }
       await fs.utimes(path.join(spec.directory, "heartbeat"), new Date(), new Date());

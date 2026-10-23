@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import childExtension from "../herdr/child.ts";
+import childExtension from "../pane/child.ts";
 
 // Pinned before the extension loads, for the same reason async-dispatch.test.ts
 // does it: a unit test must not open panes in the terminal it runs from.

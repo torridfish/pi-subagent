@@ -5,7 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import childBridge from "../herdr/child.ts";
+import childBridge from "../pane/child.ts";
 
 test("bridge forwards structured events, guards early settle, and isolates descendants", async () => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "bridge-test-"));
@@ -68,16 +68,16 @@ test("pane runner uses the real pane identity and publishes exit atomically", as
     const target = path.join(directory, "actual.json");
     await fs.writeFile(path.join(directory, "launch.json"), JSON.stringify({
       command: process.execPath,
-      args: ["-e", `require('fs').writeFileSync(${JSON.stringify(target)}, JSON.stringify({pane:process.env.HERDR_PANE_ID,stale:process.env.PI_SESSION_ID,run:process.env.PI_SUBAGENT_RUN_DIR}))`],
-      cwd: directory, env: { ...process.env, HERDR_PANE_ID: "parent", PI_SESSION_ID: "stale" },
+      args: ["-e", `require('fs').writeFileSync(${JSON.stringify(target)}, JSON.stringify({pane:process.env.HERDR_PANE_ID,tmuxPane:process.env.TMUX_PANE,stale:process.env.PI_SESSION_ID,run:process.env.PI_SUBAGENT_RUN_DIR}))`],
+      cwd: directory, env: { ...process.env, HERDR_PANE_ID: "parent", TMUX_PANE: "%0", PI_SESSION_ID: "stale" },
     }));
     await fs.writeFile(path.join(directory, "heartbeat"), "");
-    const runner = spawn(process.execPath, [new URL("../herdr/runner.mjs", import.meta.url).pathname, directory], {
-      env: { ...process.env, HERDR_PANE_ID: "real-child" }, stdio: "ignore",
+    const runner = spawn(process.execPath, [new URL("../pane/runner.mjs", import.meta.url).pathname, directory], {
+      env: { ...process.env, HERDR_PANE_ID: "real-child", TMUX_PANE: "%9" }, stdio: "ignore",
     });
     const [code] = await once(runner, "close");
     assert.equal(code, 0);
-    assert.deepEqual(JSON.parse(await fs.readFile(target, "utf8")), { pane: "real-child", run: directory });
+    assert.deepEqual(JSON.parse(await fs.readFile(target, "utf8")), { pane: "real-child", tmuxPane: "%9", run: directory });
     assert.equal(JSON.parse(await fs.readFile(path.join(directory, "exit.json"), "utf8")).code, 0);
   } finally { await fs.rm(directory, { recursive: true, force: true }); }
 });
@@ -90,7 +90,7 @@ test("runner stops a child when its parent heartbeat expires", async () => {
       args: ["-e", "setInterval(()=>{}, 1000)"], cwd: directory, env: process.env }));
     await fs.writeFile(path.join(directory, "heartbeat"), "");
     await fs.utimes(path.join(directory, "heartbeat"), new Date(0), new Date(0));
-    runner = spawn(process.execPath, [new URL("../herdr/runner.mjs", import.meta.url).pathname, directory], { stdio: "ignore" });
+    runner = spawn(process.execPath, [new URL("../pane/runner.mjs", import.meta.url).pathname, directory], { stdio: "ignore" });
     const [code] = await once(runner, "close", { signal: AbortSignal.timeout(10000) });
     assert.equal(code, 130);
   } finally { runner?.kill(); await fs.rm(directory, { recursive: true, force: true }); }

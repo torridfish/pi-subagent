@@ -53,7 +53,7 @@ test("every child can reach its caller, whatever its agent file declares", async
 test("a tool the child rediscovers is not also passed with --extension", async () => {
   // Every child is handed the child extension, whatever its tools are; the
   // counts below are "one for the bridge, plus one per tool we must supply".
-  const CHILD = path.join(EXT_DIR, "herdr", "child.ts");
+  const CHILD = path.join(EXT_DIR, "pane", "child.ts");
   assert.deepEqual((await build(["read"])).filter((a) => a === "--extension").length, 1);
   assert.ok((await build(["read"])).includes(CHILD));
 

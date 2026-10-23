@@ -5,9 +5,9 @@ import { spawn } from "node:child_process";
 const directory = process.argv[2];
 const spec = JSON.parse(fs.readFileSync(path.join(directory, "launch.json"), "utf8"));
 const env = { ...spec.env };
-// Herdr context belongs to the actual child pane, never the parent's snapshot.
-for (const key of Object.keys(env)) if (key.startsWith("HERDR_")) delete env[key];
-for (const [key, value] of Object.entries(process.env)) if (key.startsWith("HERDR_")) env[key] = value;
+// Herdr and tmux context belong to the actual child pane, never the parent's snapshot.
+for (const key of Object.keys(env)) if (key.startsWith("HERDR_") || key.startsWith("TMUX")) delete env[key];
+for (const [key, value] of Object.entries(process.env)) if (key.startsWith("HERDR_") || key.startsWith("TMUX")) env[key] = value;
 env.PI_SUBAGENT_RUN_DIR = directory;
 // Pane children report their events through a sidecar journal; process-backend
 // children are read from stdout and must not write one.

@@ -80,13 +80,18 @@ export default function (pi: ExtensionAPI) {
   // read. `runner.mjs` sets this flag, so the process backend loads the same
   // extension and gets everything except the journal.
   const bridged = process.env.PI_SUBAGENT_BRIDGE === "1";
+  const handle = process.env.PI_SUBAGENT_HANDLE;
   const emit = (event: unknown) => fs.appendFileSync(path.join(directory, "events.jsonl"), JSON.stringify(event) + "\n", { mode: 0o600 });
   let started = false;
-  pi.on("session_start", () => {
-    if (bridged) emit({ type: "bridge_ready" });
+  pi.on("session_start", (_event, ctx) => {
+    if (bridged) {
+      emit({ type: "bridge_ready" });
+      if (handle) ctx?.ui?.setStatus?.("subagent", ctx.ui.theme ? ctx.ui.theme.fg("accent", handle) : handle);
+    }
     // Descendants must not write into their parent's run directory.
     delete process.env.PI_SUBAGENT_RUN_DIR;
     delete process.env.PI_SUBAGENT_BRIDGE;
+    delete process.env.PI_SUBAGENT_HANDLE;
   });
   pi.on("agent_start", () => { started = true; });
   // Whatever arrives is the answer — steered into a running turn, or prompted

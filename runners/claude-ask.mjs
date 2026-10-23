@@ -1,7 +1,7 @@
 /**
  * `caller_ping` for a Claude Code child, as a stdio MCP server.
  *
- * The pi runner registers this tool from inside the child (`herdr/child.ts`),
+ * The pi runner registers this tool from inside the child (`pane/child.ts`),
  * which a Pi extension can do and Claude Code has no equivalent of. An MCP
  * server is the one surface a headless `claude` child will load a tool from, so
  * the tool lives out here in its own process, spawned by the child.
