@@ -122,8 +122,36 @@ export interface AgentResult {
 	question?: string;
 }
 
+/** The widget key and line prefix of the roster that an RPC host reads. T3 Code
+ *  reads exactly these two strings, so they are a wire format, not a style. */
+export const ASYNC_WIDGET_KEY = "subagent-async";
+export const ASYNC_WIDGET_PREFIX = "PI_SUBAGENT_ASYNC_JSON:";
+
+/** A run's state in the vocabulary of the RPC roster. A stop is checked first:
+ *  a stopped run also carries a non-zero exit code, and it did not fail. */
+export function asyncRunState(result: AgentResult): "queued" | "running" | "paused" | "complete" | "failed" | "stopped" {
+	const status = result.progress.status;
+	if (status === "pending") return "queued";
+	if (status === "running") return "running";
+	if (status === "waiting") return "paused";
+	if (result.progress.stoppedBy) return "stopped";
+	return status === "failed" || result.exitCode !== 0 || result.progress.error ? "failed" : "complete";
+}
+
+/** One roster line for an RPC host: every run, each with its single child. */
+export function asyncSnapshot(records: { id: string; result: AgentResult }[]): string {
+	return ASYNC_WIDGET_PREFIX + JSON.stringify({ runs: records.map(({ id, result }) => {
+		const state = asyncRunState(result);
+		return { id, state, children: [{ kind: "step", id: "0", agent: result.agent, state, model: result.model }] };
+	}) });
+}
+
 interface Details {
 	results: AgentResult[];
+	/** Set on the ack in place of `results` when an RPC host drives pi: the id
+	 *  that the roster lines name. A host that sees a result with `agent` and
+	 *  `task` here reads the run as finished at dispatch, so the ack carries none. */
+	asyncId?: string;
 	/** Set on the `subagent` call's ack: the handle of the run it started. Absent
 	 *  on the steered completion message, which carries the finished result. */
 	dispatched?: string;
@@ -1614,8 +1642,39 @@ export default function (pi: ExtensionAPI) {
 	 *  keeps working, but the roster is about what is happening now. */
 	const inFlight = () => [...runs.values()].filter((r) => r.result.progress.status !== "completed" && r.result.progress.status !== "failed");
 
+	/** True when a host such as T3 Code drives this process over RPC. A component
+	 *  widget is dropped there, so the roster goes out as a line of JSON. A child
+	 *  of this extension also runs in RPC mode and is not a host: its parent reads
+	 *  `details.results`, and `PI_SUBAGENT_DISCOVERED_TOOLS` is set on every child. */
+	const rpcHost = () => uiCtx?.mode === "rpc" && process.env.PI_SUBAGENT_DISCOVERED_TOOLS === undefined;
+	// Starts as the empty roster, so a session without a run sends nothing.
+	let lastSnapshot = asyncSnapshot([]);
+	// Runs that ended while the session was idle, and whose report has not yet
+	// started a turn. T3 Code stops the process of a delegated thread as soon as
+	// the thread has no run and no background work, so the roster must not close
+	// a run before the turn that reads its report exists.
+	const held = new Set<string>();
+	let heldTimer: ReturnType<typeof setTimeout> | undefined;
+	const releaseHeld = () => {
+		if (heldTimer) { clearTimeout(heldTimer); heldTimer = undefined; }
+		if (held.size === 0) return;
+		held.clear();
+		updateWidget();
+	};
+
 	const updateWidget = () => {
 		if (!uiCtx) return;
+		if (rpcHost()) {
+			// Finished runs stay in the snapshot: the host closes a run only when it
+			// reads a terminal state. A restored run was never announced to it.
+			// A held run is shown as running until its report has started a turn.
+			const snapshot = asyncSnapshot([...runs.values()].filter((r) => !r.restored)
+				.map((r) => held.has(r.id) ? { id: r.id, result: { ...r.result, exitCode: -1, progress: { ...r.result.progress, status: "running" as const, stoppedBy: undefined, error: undefined } } } : r));
+			if (snapshot === lastSnapshot) return;
+			lastSnapshot = snapshot;
+			uiCtx.ui.setWidget(ASYNC_WIDGET_KEY, [snapshot]);
+			return;
+		}
 		if (inFlight().length === 0) {
 			stopTicker();
 			uiCtx.ui.setWidget("subagents", undefined);
@@ -1661,9 +1720,18 @@ export default function (pi: ExtensionAPI) {
 			// The record is not removed: its handle stays addressable, and
 			// `subagent_message` can start the child up again from its session file.
 			// Only the roster forgets it, because it is no longer in flight.
-			updateWidget();
 			rememberRun(record);
+			// The report goes out before the roster closes the run. An RPC host that
+			// reads the terminal state first can decide that the thread has no work
+			// left and stop this process before the report starts a turn.
+			if (rpcHost() && uiCtx?.isIdle()) {
+				held.add(record.id);
+				// A fallback for a report that starts no turn.
+				heldTimer ??= setTimeout(releaseHeld, 5000);
+				heldTimer.unref?.();
+			}
 			steerResult(record);
+			updateWidget();
 		})();
 		running.add(settled);
 		// .finally() attaches a rejection handler to `settled` itself; .catch()
@@ -1752,10 +1820,12 @@ export default function (pi: ExtensionAPI) {
 
 	Object.assign(CUSTOM_TOOL_EXTENSIONS, JSON.parse(process.env.PI_SUBAGENT_TOOL_EXTENSIONS || "{}"), config.toolExtensions);
 	pi.on("session_start", (_event, ctx) => { uiCtx = ctx; restoreRuns(); updateWidget(); });
+	pi.on("agent_start", () => releaseHeld());
 	pi.on("session_shutdown", async () => {
 		shutdown.abort(SESSION_ENDED);
 		await Promise.allSettled([...running]);
 		stopTicker();
+		releaseHeld();
 		// A run directory outlives its child, because a finished subagent can
 		// still be picked back up from the session inside it — and now it
 		// outlives this session too, for `retainRunsHours`. What is recorded
@@ -1923,7 +1993,7 @@ export default function (pi: ExtensionAPI) {
 
 			return {
 				content: [{ type: "text", text: `Dispatched ${agent.name} as ${id}. It runs in the background: its result will be delivered to you automatically as a new message when it finishes. Do not wait, poll, or re-dispatch — carry on with whatever else the turn needs.` }],
-				details: { results: [result], dispatched: id },
+				details: rpcHost() ? { results: [], asyncId: id, dispatched: id } : { results: [result], dispatched: id },
 			};
 		},
 

@@ -73,6 +73,22 @@ Whether children actually *reach for* the tool is measured, not assumed: `test/e
 
 A settled run is recorded in `~/.pi/subagent/<project>.json` (`PI_SUBAGENT_STATE_DIR` overrides), and the next session in that directory adopts the handles it finds. An adopted handle is a conversation to resume, never a process to rejoin — after the parent goes there is never a running child: process children exit on stdin EOF, pane children are put down by their watcher after a 20-second stale heartbeat. Retention is a privacy decision (a run directory holds the child's transcript): anything past `retainRunsHours` is deleted at startup before restore. A pane child cannot be adopted — its interactive invocation has no stdin to prompt on — and is refused with a message saying so.
 
+## RPC hosts (T3 Code)
+
+A host that drives Pi through `pi --mode rpc` (for example [T3 Code](https://github.com/pingdotgg/t3code)) cannot show the pinned widget, because Pi drops component widgets in RPC mode. When `ctx.mode` is `rpc`, the extension uses the async subagent protocol that T3 Code reads:
+
+- The `subagent` result carries `details.asyncId` (the handle) and an empty `details.results`.
+- Each change of a run publishes one line on the `subagent-async` widget: `PI_SUBAGENT_ASYNC_JSON:{"runs":[{"id","state","children":[{"kind":"step","id","agent","state","model"}]}]}`. The states are `queued`, `running`, `paused` (the child asked with `caller_ping`), `complete`, `failed` and `stopped`.
+
+T3 Code stops the Pi process of a delegated thread when the thread has no run and no background work. A report that arrives after that moment starts a turn that T3 Code aborts. Thus, when a run ends while the session is idle, the roster continues to show the run as `running` until the report starts a turn (`agent_start`). If no turn starts in 5 seconds, the roster closes the run.
+
+Limits in T3 Code 0.1.12:
+
+- A subagent card shows the agent, the model and the state. It does not show the task or the report.
+- T3 Code does not show the `subagent_result` and `subagent_question` messages. The model receives them.
+- T3 Code closes a run when it reads a terminal state. If `subagent_message` restarts a finished run, the card stays closed.
+- There are no panes. `auto` selects the `process` backend.
+
 ## Stopped, or failed
 
 Four endings, told apart — a model told its child "failed" reaches for a retry, which is the wrong news when somebody pressed Ctrl+C:
